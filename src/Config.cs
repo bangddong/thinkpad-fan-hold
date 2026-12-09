@@ -9,10 +9,12 @@ namespace ThinkPadFan
     // %ProgramData%\ThinkPadFan\config.ini (key=value). The service re-reads it when it changes.
     public sealed class Config
     {
-        public int HoldLevel = 1;          // fixed level in normal operation (1..7)
+        public int HoldLevel = 2;          // fixed level in normal operation (1..7). Level 1 collapsed twice in testing, level 2 held steady.
         public int HotTemp = 75;           // at or above this temperature, hand the fan back to firmware auto
         public int CoolTemp = 65;          // at or below this temperature, hold again
-        public int KickDrop = 150;         // RPM drop below the baseline that counts as pulsing
+        public int KickDrop = 150;         // RPM drop below the baseline (2 samples in a row) that counts as pulsing
+        public int FastDrop = 300;         // RPM drop below the baseline that triggers a switch on a single sample
+        public int ReturnSeconds = 120;    // after a switch, steady running this long on the partner level -> back to HoldLevel
         public int SettleSeconds = 15;     // wait after a level change before measuring the baseline
         public int RecordEvery = 2;        // fan.csv interval (seconds)
         public bool Enabled = true;        // false = paused, firmware auto control
@@ -66,6 +68,8 @@ namespace ThinkPadFan
                         case "HotTemp": if (int.TryParse(v, out n) && n >= 50 && n <= 95) c.HotTemp = n; break;
                         case "CoolTemp": if (int.TryParse(v, out n) && n >= 40 && n <= 90) c.CoolTemp = n; break;
                         case "KickDrop": if (int.TryParse(v, out n) && n >= 50) c.KickDrop = n; break;
+                        case "FastDrop": if (int.TryParse(v, out n) && n >= 100) c.FastDrop = n; break;
+                        case "ReturnSeconds": if (int.TryParse(v, out n) && n >= 30) c.ReturnSeconds = n; break;
                         case "SettleSeconds": if (int.TryParse(v, out n) && n >= 5) c.SettleSeconds = n; break;
                         case "RecordEvery": if (int.TryParse(v, out n) && n >= 1) c.RecordEvery = n; break;
                         case "Enabled": c.Enabled = b; break;
@@ -90,8 +94,11 @@ namespace ThinkPadFan
             sb.AppendLine("# At or above HotTemp (C, 50-95) hand the fan to firmware auto; hold again at or below CoolTemp (40-90)");
             sb.AppendLine("HotTemp=" + HotTemp);
             sb.AppendLine("CoolTemp=" + CoolTemp);
-            sb.AppendLine("# While holding, an RPM drop of KickDrop (>=50) below the baseline switches to another level");
+            sb.AppendLine("# While holding, an RPM drop of KickDrop (>=50) below the baseline for 2 s, or FastDrop (>=100) in one sample,");
+            sb.AppendLine("# switches to the partner level (HoldLevel-1, or 2 for level 1); back to HoldLevel after ReturnSeconds (>=30) steady");
             sb.AppendLine("KickDrop=" + KickDrop);
+            sb.AppendLine("FastDrop=" + FastDrop);
+            sb.AppendLine("ReturnSeconds=" + ReturnSeconds);
             sb.AppendLine("SettleSeconds=" + SettleSeconds);
             sb.AppendLine("RecordEvery=" + RecordEvery);
             sb.AppendLine("# 0 = paused (firmware auto control)");

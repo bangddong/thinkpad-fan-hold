@@ -45,7 +45,8 @@ if ($existing) {
     Stop-Service $svc -Force -ErrorAction SilentlyContinue
     (Get-Service $svc).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
 }
-$hadMonitor = [bool](Get-Process ThinkPadFanMonitor -ErrorAction SilentlyContinue)
+$mySession = (Get-Process -Id $PID).SessionId
+$hadMonitor = [bool](Get-Process ThinkPadFanMonitor -ErrorAction SilentlyContinue | Where-Object SessionId -ne $mySession)
 Get-Process ThinkPadFanMonitor -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep 1
 

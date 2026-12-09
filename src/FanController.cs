@@ -24,7 +24,9 @@ namespace ThinkPadFan
 
     // Fan hold + pulsing detection loop.
     //  - Normal: hold the fan at HoldLevel; re-assert within 1 s if the firmware changes it.
-    //  - Pulsing: once a baseline RPM is known, an RPM drop of KickDrop for 2 consecutive seconds switches HoldLevel <-> HoldLevel+1.
+    //  - Pulsing: once a stable baseline RPM is known, an RPM drop of KickDrop for 2 consecutive seconds (or FastDrop in a
+    //    single sample) switches to the partner level (HoldLevel-1, or 2 when HoldLevel is 1). After ReturnSeconds of
+    //    stable running on the partner level, it goes back to HoldLevel.
     //  - Hot: at HotTemp or above, hand the fan to firmware auto (0x80) until CoolTemp or below.
     //  - Safety: temperature unreadable (3 samples), repeated EC errors, pause, suspend, stop and crash all write 0x80 (best effort).
     public sealed class FanController
@@ -33,6 +35,8 @@ namespace ThinkPadFan
         static readonly string[] VerifiedModels = { "21MA" };   // ThinkPad E16 Gen 2 (Intel)
 
         const int BaseWindowSeconds = 5;      // baseline = median RPM over this window, after SettleSeconds
+        const int BaseMaxSpread = 200;        // window max-min above this = still ramping, measure again
+        const int BaseMaxRetries = 6;         // ...but accept the median after this many windows
         const int TempFailLimit = 3;          // consecutive failed temperature reads before handing back to firmware
         const int ErrorReleaseLimit = 3;      // consecutive EC errors before handing back to firmware
 
@@ -52,7 +56,8 @@ namespace ThinkPadFan
         int _cur;
         DateTime _setAt;
         int? _base;
-        int _low, _badTemp;
+        int _low, _badTemp, _baseTries;
+        DateTime _stableSince;
         List<int> _samples = new List<int>();
         DateTime _lastRecord = DateTime.MinValue, _lastFightLog = DateTime.MinValue;
 
@@ -185,7 +190,7 @@ namespace ThinkPadFan
             return null;
         }
 
-        void SetTarget(int l) { _cur = l; _setAt = DateTime.Now; _base = null; _low = 0; _samples = new List<int>(); }
+        void SetTarget(int l) { _cur = l; _setAt = DateTime.Now; _base = null; _low = 0; _baseTries = 0; _samples = new List<int>(); }
 
         void WriteLevel(int l) { _ec.SetFanLevel((byte)l); }
 
@@ -216,7 +221,7 @@ namespace ThinkPadFan
             lock (_lock) _status.Model = (family + " " + model).Trim();
             try { _cfg = Config.Load(); _cfgStamp = File.GetLastWriteTimeUtc(Config.FilePath); }
             catch (Exception e) { _cfg = new Config(); Log("config load failed, using defaults: " + e.Message); }
-            Log(string.Format("start: {0} {1} ({2})", vendor, family, model));
+            Log(string.Format("start v{3}: {0} {1} ({2})", vendor, family, model, typeof(FanController).Assembly.GetName().Version.ToString(3)));
 
             if (!vendor.StartsWith("LENOVO", StringComparison.OrdinalIgnoreCase) || (!IsVerifiedModel(model) && !_cfg.AllowUnknownModel))
             {
@@ -334,7 +339,8 @@ namespace ThinkPadFan
                 return;
             }
 
-            // Baseline: median RPM over BaseWindowSeconds after SettleSeconds (skips the spin-up/down ramp).
+            // Baseline: median RPM over a BaseWindowSeconds window after SettleSeconds. If the window still spans more than
+            // BaseMaxSpread (fan still ramping after a level change), measure again.
             double age = (DateTime.Now - _setAt).TotalSeconds;
             if (_base == null)
             {
@@ -342,23 +348,42 @@ namespace ThinkPadFan
                 if (age >= _cfg.SettleSeconds + BaseWindowSeconds)
                 {
                     if (_samples.Count == 0) { _setAt = DateTime.Now.AddSeconds(-_cfg.SettleSeconds); return; }
+                    int spread = _samples.Max() - _samples.Min();
+                    if (spread > BaseMaxSpread && ++_baseTries < BaseMaxRetries)
+                    {
+                        _samples.Clear(); _setAt = DateTime.Now.AddSeconds(-_cfg.SettleSeconds);
+                        return;
+                    }
                     var sorted = _samples.OrderBy(x => x).ToList();
                     _base = sorted[sorted.Count / 2];
-                    Log("level " + _cur + " baseline " + _base + " rpm");
+                    _stableSince = DateTime.Now;
+                    Log(string.Format("level {0} baseline {1} rpm (spread {2})", _cur, _base, spread));
                 }
                 return;
             }
 
+            bool fast = rpm <= _base - _cfg.FastDrop;
             _low = rpm <= _base - _cfg.KickDrop ? _low + 1 : 0;
-            if (_low >= 2)
+            if (fast || _low >= 2)
             {
-                int next = _cur == _cfg.HoldLevel ? Math.Min(7, _cfg.HoldLevel + 1) : _cfg.HoldLevel;
-                if (next == _cur) next = Math.Max(1, _cur - 1);
-                Event(string.Format("pulsing ({0} rpm < baseline {1}) -> level {2} -> {3}", rpm, _base, _cur, next));
+                int next = _cur == _cfg.HoldLevel ? PartnerLevel(_cfg.HoldLevel) : _cfg.HoldLevel;
+                Event(string.Format("pulsing ({0} rpm < baseline {1}{2}) -> level {3} -> {4}", rpm, _base, fast ? ", sharp drop" : "", _cur, next));
                 WriteLevel(next); SetTarget(next);
                 lock (_lock) _status.Kicks++;
+                return;
+            }
+            if (_low > 0) _stableSince = DateTime.Now;
+
+            // On the partner level and running steadily for ReturnSeconds: go back to the configured level.
+            if (_cur != _cfg.HoldLevel && (DateTime.Now - _stableSince).TotalSeconds >= _cfg.ReturnSeconds)
+            {
+                Log(string.Format("stable for {0} s on level {1} -> back to level {2}", _cfg.ReturnSeconds, _cur, _cfg.HoldLevel));
+                WriteLevel(_cfg.HoldLevel); SetTarget(_cfg.HoldLevel);
             }
         }
+
+        // Level to switch to when the held level starts pulsing: one lower, or 2 when holding level 1.
+        static int PartnerLevel(int hold) { return hold > 1 ? hold - 1 : 2; }
 
         void Hold(int level)
         {

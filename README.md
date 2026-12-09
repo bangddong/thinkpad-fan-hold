@@ -10,8 +10,9 @@ A Windows service and tray app for one specific ThinkPad fan noise problem. The 
 
 | Situation | Action |
 |---|---|
-| Normal | Holds EC fan register `0x2F` at level 1 (≈2500 rpm on E16 Gen 2). If the firmware changes the level, it is set back within 1 s. |
-| RPM pulsing | After a level change, the service waits 15 s, then measures a baseline RPM over 5 s. If the RPM then falls 150 rpm or more below the baseline for 2 s in a row, it switches between level 1 and level 2. |
+| Normal | Holds EC fan register `0x2F` at level 2 (≈2800 rpm on E16 Gen 2). If the firmware changes the level, it is set back within 1 s. |
+| RPM collapse | After a level change, the service waits 15 s, then measures a baseline RPM over 5 s windows until the RPM is steady. If the RPM then falls 300 rpm below the baseline in one sample, or 150 rpm for 2 s in a row, it switches to the partner level (one lower, or 2 when holding level 1). After 2 minutes of steady running there, it goes back to the held level. |
+| *(observed)* | The roar coincides with these collapses: on E16 Gen 2, the RPM fell from 2500 to 1100 while the fan was held at level 1. Switching levels brought it back within about 15 s. |
 | Hot (≥ 75 °C) | Hands the fan back to firmware auto (`0x80`) until the temperature drops to 65 °C or below. |
 | Temperature unreadable, repeated EC errors, pause, sleep/hibernate, service stop | Writes `0x80` (firmware auto), on a best-effort basis. |
 
@@ -59,10 +60,12 @@ Settings live in `C:\ProgramData\ThinkPadFan\config.ini`. Edit the file as admin
 
 | Key | Default | Range | Meaning |
 |---|---|---|---|
-| HoldLevel | 1 | 1–7 | Level held in normal operation |
+| HoldLevel | 2 | 1–7 | Level held in normal operation |
 | HotTemp | 75 | 50–95 | At or above this (°C), hand the fan to firmware auto |
 | CoolTemp | 65 | 40–90 | At or below this, hold again (kept below HotTemp) |
-| KickDrop | 150 | ≥ 50 | RPM drop below the baseline that counts as pulsing |
+| KickDrop | 150 | ≥ 50 | RPM drop below the baseline, 2 samples in a row, that triggers a switch |
+| FastDrop | 300 | ≥ 100 | RPM drop below the baseline that triggers a switch on a single sample |
+| ReturnSeconds | 120 | ≥ 30 | Steady time on the partner level before going back to HoldLevel |
 | SettleSeconds | 15 | ≥ 5 | Wait after a level change before measuring the baseline |
 | RecordEvery | 2 | ≥ 1 | Interval (s) for `fan.csv` |
 | Enabled | 1 | 0/1 | 0 = paused |
@@ -104,8 +107,9 @@ If both look right, set `AllowUnknownModel=1` in `config.ini` and restart the se
 > **비공식 프로그램이며 Lenovo와 관계없습니다.** 노트북의 내장 컨트롤러(EC)에 직접 씁니다. **ThinkPad E16 Gen 2 Intel(21MA)에서만 검증**했습니다. 사용에 따른 책임은 사용자에게 있습니다.
 
 **동작**
-- 평소: 레벨 1(약 2500 RPM)로 고정합니다.
-- 출렁임: 고정 중 회전수가 기준보다 150 RPM 넘게 2초 연속 떨어지면, 레벨 1과 2를 바꿔 가며 전환합니다.
+- 평소: 레벨 2(약 2800 RPM)로 고정합니다. 테스트에서 레벨 1은 두 번 무너졌고, 레벨 2는 안정적이었습니다.
+- 회전수 붕괴: 고정 중 회전수가 기준보다 300 RPM 이상 한 번에 떨어지거나 150 RPM 이상 2초 연속 떨어지면, 한 단계 낮은 레벨로 전환합니다(레벨 1을 고정 중이면 레벨 2로). 거기서 2분 동안 안정적으로 돌면 원래 레벨로 돌아옵니다.
+- 굉음은 이 회전수 붕괴 때 납니다(E16 Gen 2에서 확인: 레벨 1 고정 중 2500 → 1100 RPM). 레벨을 바꾸면 15초 안팎으로 회복합니다.
 - 75°C 이상: 펌웨어 자동 제어로 넘기고, 65°C 이하가 되면 다시 고정합니다.
 - 다음 경우에는 자동 제어(0x80)로 되돌립니다(최선 노력).
   - 온도를 읽지 못할 때
