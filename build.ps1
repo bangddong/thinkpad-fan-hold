@@ -29,7 +29,8 @@ if (-not (Test-Path $ico)) { throw 'icon generation failed' }
 if ($LASTEXITCODE) { throw 'monitor build failed' }
 
 Copy-Item $module $out
-Copy-Item "$root\install.ps1", "$root\uninstall.ps1", "$root\README.md", "$root\THIRD_PARTY.md", "$root\LICENSE" $out -ErrorAction SilentlyContinue
+Copy-Item "$root\Install.cmd", "$root\install.ps1", "$root\uninstall.ps1", "$root\README.md", "$root\THIRD_PARTY.md", "$root\LICENSE" $out -ErrorAction SilentlyContinue
+Copy-Item "$root\docs" $out -Recurse   # README screenshots
 New-Item -ItemType Directory -Force "$out\third_party" | Out-Null
 Copy-Item "$root\third_party\PawnIO.Modules" "$out\third_party" -Recurse   # LGPL: license text and module source go with the binary
 Write-Host "Build OK: $out"

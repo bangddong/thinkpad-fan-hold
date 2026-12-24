@@ -143,6 +143,15 @@ namespace ThinkPadFan
             if (back != level) throw new IOException(string.Format("fan level write not applied (wrote 0x{0:X2}, read 0x{1:X2})", level, back));
         }
 
+        // Fan stop (0x00). Only for the controller's realign / guarded stop, which always restart the fan
+        // within a time and temperature limit. Not reachable through SetFanLevel.
+        public void StopFan()
+        {
+            Write(RegFanLevel, 0x00);
+            byte back = Read(RegFanLevel);
+            if (back != 0x00) throw new IOException(string.Format("fan stop not applied (read 0x{0:X2})", back));
+        }
+
         public void Dispose()
         {
             if (_h != IntPtr.Zero) { pawnio_close(_h); _h = IntPtr.Zero; }

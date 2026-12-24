@@ -14,6 +14,8 @@ namespace ThinkPadFan
     //   STATUS          -> state=..|rpm=..|...
     //   HOLD <1-7>      -> OK   (change the fixed level, saved to config.ini)
     //   PAUSE / RESUME  -> OK   (firmware auto control / hold again)
+    //   STOP            -> OK   (stop the fan until StopMaxTemp / StopMaxMinutes / RESUME / HOLD)
+    //   REALIGN         -> OK   (stop the fan until 0 rpm, then restart at HoldLevel)
     // Any interactive local user may send these. Remote (network) clients are denied.
     public static class PipeServer
     {
@@ -82,6 +84,8 @@ namespace ThinkPadFan
                     return "ERR level 1-7";
                 case "PAUSE": fc.SetEnabled(false); return "OK";
                 case "RESUME": fc.SetEnabled(true); return "OK";
+                case "STOP": fc.RequestStop(); return "OK";         // guarded: refused at/above StopMaxTemp, auto-restarts
+                case "REALIGN": fc.RequestRealign(); return "OK";   // stop until 0 rpm, then restart at HoldLevel
                 default: return "ERR unknown";
             }
         }

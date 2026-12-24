@@ -1,4 +1,4 @@
-﻿# Remove the ThinkPad fan control service (elevated PowerShell). When the service stops, the fan returns to firmware control.
+﻿# Remove the ThinkPad fan control service (also reachable from Settings > Apps > ThinkPad Fan Hold). When the service stops, the fan returns to firmware control.
 #   -KeepLogs : keep %ProgramData%\ThinkPadFan (settings and logs)
 # ThinkPad 팬 제어 서비스 제거 (관리자 PowerShell)
 param([switch]$KeepLogs)
@@ -24,6 +24,7 @@ if (Get-Service $svc -ErrorAction SilentlyContinue) {
 }
 Remove-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'ThinkPadFanMonitor' -ErrorAction SilentlyContinue
 Remove-Item "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\ThinkPad Fan Monitor.lnk" -ErrorAction SilentlyContinue
+Remove-Item 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ThinkPadFanHold' -Recurse -ErrorAction SilentlyContinue
 
 for ($i = 0; $i -lt 10 -and (Test-Path $dst); $i++) {
     Remove-Item $dst -Recurse -Force -ErrorAction SilentlyContinue

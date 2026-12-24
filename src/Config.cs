@@ -15,6 +15,11 @@ namespace ThinkPadFan
         public int KickDrop = 150;         // RPM drop below the baseline (2 samples in a row) that counts as pulsing
         public int FastDrop = 300;         // RPM drop below the baseline that triggers a switch on a single sample
         public int ReturnSeconds = 120;    // after a switch, steady running this long on the partner level -> back to HoldLevel
+        public bool Realign = true;        // on pulsing: stop the fan (0 rpm) and restart it at HoldLevel, instead of switching levels
+        public int RealignMaxTemp = 70;    // never stop the fan at or above this temperature (switch levels instead)
+        public int RealignMaxSeconds = 10; // restart after the fan reaches 0 rpm, or after this long at the latest
+        public int StopMaxTemp = 70;       // manual stop: restart the fan at or above this temperature
+        public int StopMaxMinutes = 10;    // manual stop: restart the fan after this long at the latest
         public int SettleSeconds = 15;     // wait after a level change before measuring the baseline
         public int RecordEvery = 2;        // fan.csv interval (seconds)
         public bool Enabled = true;        // false = paused, firmware auto control
@@ -70,6 +75,11 @@ namespace ThinkPadFan
                         case "KickDrop": if (int.TryParse(v, out n) && n >= 50) c.KickDrop = n; break;
                         case "FastDrop": if (int.TryParse(v, out n) && n >= 100) c.FastDrop = n; break;
                         case "ReturnSeconds": if (int.TryParse(v, out n) && n >= 30) c.ReturnSeconds = n; break;
+                        case "Realign": c.Realign = b; break;
+                        case "RealignMaxTemp": if (int.TryParse(v, out n) && n >= 40 && n <= 80) c.RealignMaxTemp = n; break;
+                        case "RealignMaxSeconds": if (int.TryParse(v, out n) && n >= 3 && n <= 30) c.RealignMaxSeconds = n; break;
+                        case "StopMaxTemp": if (int.TryParse(v, out n) && n >= 40 && n <= 70) c.StopMaxTemp = n; break;
+                        case "StopMaxMinutes": if (int.TryParse(v, out n) && n >= 1 && n <= 30) c.StopMaxMinutes = n; break;
                         case "SettleSeconds": if (int.TryParse(v, out n) && n >= 5) c.SettleSeconds = n; break;
                         case "RecordEvery": if (int.TryParse(v, out n) && n >= 1) c.RecordEvery = n; break;
                         case "Enabled": c.Enabled = b; break;
@@ -99,6 +109,14 @@ namespace ThinkPadFan
             sb.AppendLine("KickDrop=" + KickDrop);
             sb.AppendLine("FastDrop=" + FastDrop);
             sb.AppendLine("ReturnSeconds=" + ReturnSeconds);
+            sb.AppendLine("# Realign=1: on pulsing, stop the fan until 0 rpm (max RealignMaxSeconds, 3-30) and restart it at HoldLevel.");
+            sb.AppendLine("# Never stops the fan at or above RealignMaxTemp (40-80); switches levels instead.");
+            sb.AppendLine("Realign=" + (Realign ? 1 : 0));
+            sb.AppendLine("RealignMaxTemp=" + RealignMaxTemp);
+            sb.AppendLine("RealignMaxSeconds=" + RealignMaxSeconds);
+            sb.AppendLine("# Manual stop (tray 'Stop fan'): restarts at StopMaxTemp (40-70) or after StopMaxMinutes (1-30)");
+            sb.AppendLine("StopMaxTemp=" + StopMaxTemp);
+            sb.AppendLine("StopMaxMinutes=" + StopMaxMinutes);
             sb.AppendLine("SettleSeconds=" + SettleSeconds);
             sb.AppendLine("RecordEvery=" + RecordEvery);
             sb.AppendLine("# 0 = paused (firmware auto control)");

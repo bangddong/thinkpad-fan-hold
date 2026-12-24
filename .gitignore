@@ -3,3 +3,4 @@ dist/
 *.pdb
 *.zip
 monitor/app.ico
+tools/*.csv

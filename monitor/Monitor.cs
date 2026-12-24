@@ -101,6 +101,8 @@ namespace ThinkPadFan.Monitor
                 case "unsupported": return L.T("미지원 기종", "Unsupported");
                 case "suspended": return L.T("절전", "Suspended");
                 case "starting": return L.T("시작 중", "Starting");
+                case "realign": return L.T("재정렬 중", "Realigning");
+                case "stopped": return L.T("팬 정지", "Fan stopped");
                 default: return st;
             }
         }
@@ -111,7 +113,7 @@ namespace ThinkPadFan.Monitor
             AutoScaleMode = AutoScaleMode.Dpi;
             Text = L.T("ThinkPad 팬 모니터", "ThinkPad Fan Monitor");
             Font = new Font(L.T("Malgun Gothic", "Segoe UI"), 10);
-            ClientSize = new Size(740, 560);
+            ClientSize = new Size(740, 600);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
 
@@ -135,16 +137,21 @@ namespace ThinkPadFan.Monitor
             for (int lv = 1; lv <= 5; lv++)
             {
                 int l = lv;
-                AddButton(L.T("레벨 " + lv + " 고정", "Hold " + lv), "HOLD " + l, x, 96); x += 102;
+                AddButton(L.T("레벨 " + lv, "Hold " + lv), "HOLD " + l, x, 96); x += 102;
             }
-            AddButton(L.T("일시중지(자동)", "Pause (auto)"), "PAUSE", x, 110); x += 116;
+            AddButton(L.T("일시중지", "Pause (auto)"), "PAUSE", x, 110); x += 116;
             AddButton(L.T("재개", "Resume"), "RESUME", x, 92);
+            AddButton(L.T("굉음 멈추기 (정지 후 재시작)", "Fix roar (stop && restart)"), "REALIGN", 10, 260, 467);
+            AddButton(L.T("팬 정지 (안전 한도까지)", "Stop fan (within limits)"), "STOP", 276, 220, 467);
 
-            _event.Location = new Point(10, 470); _event.Size = new Size(720, 80);
+            _event.Location = new Point(10, 510); _event.Size = new Size(720, 80);
             Controls.Add(_event);
 
             var menu = new ContextMenuStrip();
             menu.Items.Add(L.T("열기", "Open"), null, (s, e) => ShowWindow());
+            menu.Items.Add(new ToolStripSeparator());
+            _menuCmds.Add(menu.Items.Add(L.T("굉음 멈추기 (팬 정지 후 재시작)", "Fix roar (stop fan, then restart)"), null, (s, e) => Command("REALIGN")));
+            _menuCmds.Add(menu.Items.Add(L.T("팬 정지 (안전 한도까지)", "Stop fan (within safety limits)"), null, (s, e) => Command("STOP")));
             menu.Items.Add(new ToolStripSeparator());
             for (int lv = 1; lv <= 5; lv++) { int l = lv; _menuCmds.Add(menu.Items.Add(L.T("레벨 " + lv + " 고정", "Hold level " + lv), null, (s, e) => Command("HOLD " + l))); }
             _menuCmds.Add(menu.Items.Add(L.T("일시중지 (펌웨어 자동, 재부팅 후에도 유지)", "Pause (firmware auto, persists)"), null, (s, e) => Command("PAUSE")));
@@ -158,13 +165,14 @@ namespace ThinkPadFan.Monitor
             SetIcons("?", Color.Gray);
             _tray.Visible = true;
 
+            LoadHistory();
             _hiddenStart = startHidden;
             _poll = new System.Threading.Timer(_ => Poll(), null, 300, 1000);
         }
 
-        void AddButton(string text, string cmd, int x, int w)
+        void AddButton(string text, string cmd, int x, int w, int y = 425)
         {
-            var b = new Button { Text = text, Location = new Point(x, 425), Size = new Size(w, 36) };
+            var b = new Button { Text = text, Location = new Point(x, y), Size = new Size(w, 36) };
             b.Click += (s, e) => Command(cmd);
             Controls.Add(b); _buttons.Add(b);
         }
@@ -211,6 +219,32 @@ namespace ThinkPadFan.Monitor
             });
         }
 
+        // Fill the chart with the last 10 minutes from the service's fan.csv, so it isn't empty when the monitor starts.
+        void LoadHistory()
+        {
+            try
+            {
+                string csv = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"ThinkPadFan\fan.csv");
+                string tail;
+                using (var fs = new FileStream(csv, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    fs.Seek(-Math.Min(fs.Length, 64 * 1024), SeekOrigin.End);
+                    using (var r = new StreamReader(fs, Encoding.UTF8)) tail = r.ReadToEnd();
+                }
+                var cut = DateTime.Now.AddMinutes(-10);
+                foreach (var line in tail.Split('\n'))
+                {
+                    var f = line.Split(',');
+                    DateTime t; int temp, rpm;
+                    if (f.Length < 5 || !DateTime.TryParseExact(f[0], "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out t)) continue;
+                    if (t < cut || !int.TryParse(f[1], out temp) || !int.TryParse(f[2], out rpm)) continue;
+                    if (rpm >= 0) _sRpm.Points.AddXY(t, rpm);
+                    if (temp >= 0) _sTemp.Points.AddXY(t, temp);
+                }
+            }
+            catch { }   // no log yet: start with an empty chart
+        }
+
         void Poll()
         {
             if (Interlocked.Exchange(ref _polling, 1) == 1) return;   // previous poll still running
@@ -247,13 +281,14 @@ namespace ThinkPadFan.Monitor
                 }
                 int rpm = Int(d, "rpm"), temp = Int(d, "temp"), lv = Int(d, "level");
                 string st = Str(d, "state");
-                string lvText = lv < 0 ? "-" : lv == 0x80 ? L.T("자동", "Auto") : lv == 0x40 ? L.T("최대", "Max") : lv.ToString();
+                string lvText = lv < 0 ? "-" : lv == 0x80 ? L.T("자동", "Auto") : lv == 0x40 ? L.T("최대", "Max") : lv == 0 ? L.T("정지", "Off") : lv.ToString();
                 _temp.Text = temp >= 0 ? temp + " °C" : "-";
                 _rpm.Text = rpm >= 0 ? rpm.ToString() : "-";
                 _level.Text = lvText;
                 string stText = StateText(st);
                 _state.Text = stText;
-                Color c = st == "hold" ? Color.SeaGreen : st == "hot" ? Color.OrangeRed : st == "paused" ? Color.SteelBlue : Color.DimGray;
+                Color c = st == "hold" ? Color.SeaGreen : st == "hot" ? Color.OrangeRed : st == "paused" ? Color.SteelBlue
+                        : st == "realign" || st == "stopped" ? Color.MediumPurple : Color.DimGray;
                 _state.ForeColor = c;
 
                 bool canControl = st != "unsupported";
@@ -262,7 +297,7 @@ namespace ThinkPadFan.Monitor
 
                 string tip = string.Format("{0} rpm · {1}°C · {2} ({3})", rpm, temp, stText, lvText);
                 _tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
-                string iconText = lv == 0x80 ? "A" : lv >= 1 && lv <= 7 ? lv.ToString() : "?";
+                string iconText = lv == 0x80 ? "A" : lv >= 0 && lv <= 7 ? lv.ToString() : "?";
                 string key = iconText + st;
                 if (key != _lastIconKey) { SetIcons(iconText, c); _lastIconKey = key; }
 
@@ -273,8 +308,9 @@ namespace ThinkPadFan.Monitor
                 _area.AxisX.Minimum = cut; _area.AxisX.Maximum = now.ToOADate();
 
                 string ev = Str(d, "event"), bas = Str(d, "base");
+                if (ev.Contains("EC error (1)")) ev = "";   // single read collision, already retried: harmless, only in fan.log
                 _event.Text = string.Format(L.T("모델: {0}   출렁임 대응: {1}회   기준 회전수: {2}\n최근: {3}", "Model: {0}   Pulsing fixes: {1}   Baseline: {2}\nLast: {3}"),
-                    Str(d, "model"), Str(d, "kicks"), bas == "-1" || bas == "" ? "-" : bas + " rpm", ev);
+                    Str(d, "model"), Str(d, "kicks"), bas == "-1" || bas == "" ? "-" : bas + " rpm", ev == "" ? "-" : ev);
                 // Balloon on pulsing, at most once per 10 minutes
                 if (ev != _lastEvent && _lastEvent != "" && ev.Contains("pulsing") && (now - _lastBalloon).TotalMinutes >= 10)
                 {

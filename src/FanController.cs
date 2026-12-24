@@ -57,7 +57,9 @@ namespace ThinkPadFan
         DateTime _setAt;
         int? _base;
         int _low, _badTemp, _baseTries;
-        DateTime _stableSince;
+        DateTime _stableSince, _stopAt;
+        volatile bool _stopRequested, _realignRequested, _resumeRequested;
+        readonly List<DateTime> _realigns = new List<DateTime>();
         List<int> _samples = new List<int>();
         DateTime _lastRecord = DateTime.MinValue, _lastFightLog = DateTime.MinValue;
 
@@ -92,8 +94,9 @@ namespace ThinkPadFan
         public void Resume() { _suspend = false; _reopen = true; _wake.Set(); }
 
         // Pipe commands. Saved to config.ini so they survive a reboot.
-        public void SetHold(int level) { var c = Config.Load(); c.HoldLevel = level; c.Enabled = true; c.Save(); _wake.Set(); }
-        public void SetEnabled(bool on) { var c = Config.Load(); c.Enabled = on; c.Save(); _wake.Set(); }
+        // Both also end a manual fan stop.
+        public void SetHold(int level) { var c = Config.Load(); c.HoldLevel = level; c.Enabled = true; c.Save(); RequestResume(); }
+        public void SetEnabled(bool on) { var c = Config.Load(); c.Enabled = on; c.Save(); RequestResume(); }
 
         // Last resort when the loop thread is stuck or the process is dying: a fresh EC handle, write 0x80.
         public void ReleaseDirect()
@@ -297,6 +300,48 @@ namespace ThinkPadFan
 
         void Step(int rpm, int lv, int t)
         {
+            // Fan stopped on purpose (realign or manual stop). Restart as soon as a limit is hit.
+            if (_state == "realign" || _state == "stopped")
+            {
+                bool realign = _state == "realign";
+                double secs = (DateTime.Now - _stopAt).TotalSeconds;
+                string why = null;
+                if (t < 0 && _badTemp >= TempFailLimit) why = "temperature unreadable";
+                else if (t >= (realign ? _cfg.RealignMaxTemp : _cfg.StopMaxTemp)) why = t + "°C";
+                else if (realign && rpm == 0 && secs >= 1) why = "fan at 0 rpm after " + (int)secs + " s";
+                else if (realign && secs >= _cfg.RealignMaxSeconds) why = "time limit";
+                else if (!realign && secs >= _cfg.StopMaxMinutes * 60) why = "time limit";
+                else if (!realign && _resumeRequested) why = "resume requested";
+                if (why != null)
+                {
+                    _resumeRequested = false;
+                    Event((realign ? "realign" : "stop") + " done (" + why + ") -> restarting");
+                    _state = "starting";   // re-decides hold/hot/paused from the current temperature and config
+                }
+                else
+                {
+                    if (lv != 0x00) _ec.StopFan();   // firmware restarted it: keep it stopped until a limit is hit
+                    return;
+                }
+            }
+            if (_stopRequested)
+            {
+                _stopRequested = false;
+                if (t >= 0 && t < _cfg.StopMaxTemp)
+                {
+                    _ec.StopFan(); _stopAt = DateTime.Now; _state = "stopped";
+                    Event(string.Format("fan stopped by user ({0}°C; restarts at {1}°C or after {2} min)", t, _cfg.StopMaxTemp, _cfg.StopMaxMinutes));
+                    return;
+                }
+                Event(string.Format("stop refused: {0}°C is not below {1}°C", t, _cfg.StopMaxTemp));
+            }
+            if (_realignRequested)
+            {
+                _realignRequested = false;
+                if (t >= 0 && t < _cfg.RealignMaxTemp) { StartRealign("requested by user", t); return; }
+                Event(string.Format("realign refused: {0}°C is not below {1}°C", t, _cfg.RealignMaxTemp));
+            }
+
             if (!_cfg.Enabled)
             {
                 if (_state != "paused") { WriteLevel(Ec.LevelAuto); _state = "paused"; Event("paused -> firmware auto"); }
@@ -311,12 +356,21 @@ namespace ThinkPadFan
 
             if (_state == "starting" || _state == "paused" || _state == "nosensor")
             {
-                if (t > _cfg.CoolTemp)
+                if (t >= _cfg.HotTemp)
                 {
                     if (lv != Ec.LevelAuto) WriteLevel(Ec.LevelAuto);
                     _state = "hot"; Event(t + "°C -> firmware auto until " + _cfg.CoolTemp + "°C");
+                    return;
                 }
-                else Hold(_cfg.HoldLevel);
+                // Bring the fan to the held level from standstill: a spinning fan that is moved to a new speed
+                // tends to dip and roar, while a restart from 0 rpm comes up clean.
+                _realigns.RemoveAll(x => (DateTime.Now - x).TotalMinutes > 5);
+                if (rpm > 0 && lv != _cfg.HoldLevel && _cfg.Realign && t < _cfg.RealignMaxTemp && _realigns.Count < 3)
+                {
+                    StartRealign("clean start", t);
+                    return;
+                }
+                Hold(_cfg.HoldLevel);
                 return;
             }
 
@@ -366,10 +420,15 @@ namespace ThinkPadFan
             _low = rpm <= _base - _cfg.KickDrop ? _low + 1 : 0;
             if (fast || _low >= 2)
             {
-                int next = _cur == _cfg.HoldLevel ? PartnerLevel(_cfg.HoldLevel) : _cfg.HoldLevel;
-                Event(string.Format("pulsing ({0} rpm < baseline {1}{2}) -> level {3} -> {4}", rpm, _base, fast ? ", sharp drop" : "", _cur, next));
-                WriteLevel(next); SetTarget(next);
                 lock (_lock) _status.Kicks++;
+                string what = string.Format("pulsing ({0} rpm < baseline {1}{2})", rpm, _base, fast ? ", sharp drop" : "");
+                // Preferred fix: let the fan spin down to 0 and restart it (a restart from standstill comes up clean,
+                // while a level change on a spinning, pulsing fan tends to make it dip further).
+                _realigns.RemoveAll(x => (DateTime.Now - x).TotalMinutes > 5);
+                if (_cfg.Realign && t < _cfg.RealignMaxTemp && _realigns.Count < 3) { StartRealign(what, t); return; }
+                int next = _cur == _cfg.HoldLevel ? PartnerLevel(_cfg.HoldLevel) : _cfg.HoldLevel;
+                Event(string.Format("{0} -> level {1} -> {2}", what, _cur, next));
+                WriteLevel(next); SetTarget(next);
                 return;
             }
             if (_low > 0) _stableSince = DateTime.Now;
@@ -384,6 +443,18 @@ namespace ThinkPadFan
 
         // Level to switch to when the held level starts pulsing: one lower, or 2 when holding level 1.
         static int PartnerLevel(int hold) { return hold > 1 ? hold - 1 : 2; }
+
+        void StartRealign(string why, int t)
+        {
+            _ec.StopFan(); _stopAt = DateTime.Now; _state = "realign";
+            _realigns.Add(DateTime.Now);
+            Event(string.Format("{0} -> realign: stopping fan ({1}°C), restart at level {2}", why, t, _cfg.HoldLevel));
+        }
+
+        // Pipe commands (applied by the loop on its next step)
+        public void RequestStop() { _stopRequested = true; _wake.Set(); }
+        public void RequestRealign() { _realignRequested = true; _wake.Set(); }
+        public void RequestResume() { _resumeRequested = true; _wake.Set(); }
 
         void Hold(int level)
         {
